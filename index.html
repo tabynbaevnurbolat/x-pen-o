@@ -18,26 +18,56 @@ button { font: inherit; cursor: pointer; touch-action: manipulation; }
 .cell[data-mark=O] { color: #92ead2; }
 .cell.win { border-color: currentColor; background: #31394a; }
 button:focus-visible { outline: 3px solid white; outline-offset: 3px; }
+[hidden] { display: none !important; }
+#room { margin-bottom: 20px; }
+#network { color: #c1c6d4; margin: 8px 0; }
+#invite { display: flex; gap: 8px; }
+#invite input { min-width: 0; flex: 1; font: inherit; padding: 8px; border-radius: 8px; }
+#room button { border: 1px solid #444c62; border-radius: 8px; padding: 9px 12px; background: #242a3a; color: inherit; }
+#leave { display: inline-block; margin-top: 8px; color: #92ead2; }
+button:disabled { opacity: .55; cursor: default; }
 #reset { width: 100%; padding: 13px; margin-top: 18px; border: 0; border-radius: 12px; background: #f7f4ec; color: #141721; font-weight: 750; }
 </style>
 <main>
   <header>
     <h1>X пен O</h1>
-    <p>Екі ойыншы · Бір құрылғы</p>
+    <p id="mode">Екі ойыншы · Бір құрылғы</p>
   </header>
+  <section id="room" aria-label="Онлайн ойын">
+    <button id="host" type="button">Онлайн бөлме ашу</button>
+    <p id="network" role="status" hidden></p>
+    <div id="invite" hidden>
+      <input id="invite-url" aria-label="Шақыру сілтемесі" readonly>
+      <button id="copy" type="button">Көшіру</button>
+    </div>
+    <a id="leave" href="./" hidden>Бір құрылғыда ойнау</a>
+  </section>
   <p id="status" role="status">X кезегі</p>
   <div id="board" role="group" aria-label="Ойын тақтасы"></div>
   <button id="reset" type="button">Қайта бастау</button>
 </main>
 <script>
 const lines = [[0,1,2], [3,4,5], [6,7,8], [0,3,6], [1,4,7], [2,5,8], [0,4,8], [2,4,6]];
+const roomId = new URLSearchParams(location.hash.slice(1)).get('room');
+const hostButton = document.querySelector('#host');
+const resetButton = document.querySelector('#reset');
+const network = document.querySelector('#network');
+const invite = document.querySelector('#invite');
+const inviteUrl = document.querySelector('#invite-url');
+const leave = document.querySelector('#leave');
+const mode = document.querySelector('#mode');
+let player = '';
+let connection;
+let ready = false;
+let revision = 0;
+let pending = false;
 const board = document.querySelector('#board');
 const status = document.querySelector('#status');
 const cells = Array.from({ length: 9 }, (_, index) => {
   const cell = document.createElement('button');
   cell.type = 'button';
   cell.className = 'cell';
-  cell.addEventListener('click', () => play(index));
+  cell.addEventListener('click', () => chooseCell(index));
   board.append(cell);
   return cell;
 });
@@ -49,10 +79,11 @@ function render() {
     cell.textContent = mark;
     cell.dataset.mark = mark;
     cell.setAttribute('aria-label', (index + 1) + '-ұяшық: ' + (mark || 'бос'));
-    cell.setAttribute('aria-disabled', String(finished || Boolean(mark)));
+    cell.setAttribute('aria-disabled', String(finished || Boolean(mark) || !canMove()));
     cell.classList.toggle('win', winningLine?.includes(index) ?? false);
   });
-  status.textContent = winningLine ? turn + ' жеңді!' : finished ? 'Тең ойын!' : turn + ' кезегі';
+  resetButton.disabled = Boolean(player) && (!ready || pending);
+  status.textContent = winningLine ? turn + ' жеңді!' : finished ? 'Тең ойын!' : player && ready ? (turn === player ? 'Сенің кезегің (' + player + ')' : 'Досыңның кезегі (' + turn + ')') : turn + ' кезегі';
 }
 
 function play(index) {
@@ -72,7 +103,178 @@ function reset() {
   render();
 }
 
-document.querySelector('#reset').addEventListener('click', reset);
+function canMove() {
+  return !player || (ready && !pending && turn === player);
+}
+
+function chooseCell(index) {
+  if (!canMove() || finished || marks[index]) return;
+  if (player === 'O') {
+    pending = true;
+    connection.send({ type: 'move', index, revision });
+    render();
+  } else {
+    play(index);
+    if (player) publish();
+  }
+}
+
+function publish() {
+  revision += 1;
+  connection.send({ type: 'state', marks, turn, revision });
+}
+
+function receive(message) {
+  if (!message || !ready && player === 'X') return;
+  if (player === 'X') {
+    if (message.type === 'reset') {
+      reset();
+      publish();
+    }
+    if (message.type === 'move' && message.revision === revision && turn === 'O' && !finished &&
+        Number.isInteger(message.index) && message.index >= 0 &&
+        message.index < marks.length && !marks[message.index]) {
+      play(message.index);
+      publish();
+    }
+    return;
+  }
+  if (message.type !== 'state' || !Array.isArray(message.marks) ||
+      message.marks.length !== 9 || !message.marks.every(mark => ['', 'X', 'O'].includes(mark)) ||
+      !['X', 'O'].includes(message.turn) || !Number.isSafeInteger(message.revision) ||
+      message.revision <= revision) return;
+  marks = message.marks;
+  turn = message.turn;
+  revision = message.revision;
+  winningLine = lines.find(line => line.every(index => marks[index] === turn));
+  finished = Boolean(winningLine) || marks.every(Boolean);
+  pending = false;
+  if (!ready) showNetwork('Қосылдың! Сен O болып ойнайсың.');
+  ready = true;
+  render();
+}
+
+function showNetwork(text) {
+  network.hidden = false;
+  network.textContent = text;
+}
+
+function bindConnection(link) {
+  connection = link;
+  const timeout = setTimeout(() => {
+    if (connection !== link || ready) return;
+    disconnected();
+    link.close();
+  }, 18000);
+  function disconnected() {
+    clearTimeout(timeout);
+    if (connection !== link) return;
+    connection = undefined;
+    ready = false;
+    pending = false;
+    showNetwork(player === 'X'
+      ? 'Досыңды күтіп тұрсың. Қайта қосылу үшін сол сілтемені аша алады.'
+      : 'Байланыс үзілді. Бөлме ашық болса, осы бетті жаңартып көр.');
+    render();
+  }
+  link.on('data', message => {
+    if (connection !== link) return;
+    receive(message);
+    if (ready) clearTimeout(timeout);
+  });
+  link.on('open', () => {
+    if (connection !== link || player === 'O') return;
+    clearTimeout(timeout);
+    ready = true;
+    showNetwork('Досың қосылды! Сен X болып ойнайсың.');
+    publish();
+    render();
+  });
+  link.on('close', disconnected);
+  link.on('error', disconnected);
+}
+
+function loadPeer() {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js';
+    script.onload = () => window.Peer ? resolve(window.Peer) : reject();
+    script.onerror = reject;
+    document.head.append(script);
+  });
+}
+
+async function online(mark) {
+  player = mark;
+  hostButton.hidden = true;
+  leave.hidden = false;
+  mode.textContent = 'Екі ойыншы · Онлайн';
+  showNetwork('Қосылып жатыр…');
+  reset();
+  let peer;
+  const setupTimeout = setTimeout(() => {
+    if (peer) peer.destroy();
+    showNetwork('Қосылу тым ұзаққа созылды. Бетті жаңартып көр.');
+  }, 20000);
+  try {
+    const Peer = await loadPeer();
+    peer = new Peer(mark === 'X' ? 'xpo-' + crypto.randomUUID() : undefined, { secure: true });
+    peer.on('error', error => {
+      clearTimeout(setupTimeout);
+      if (!ready) {
+        showNetwork(error.type === 'peer-unavailable'
+          ? 'Бөлме табылмады. Досың бөлмені ашық ұстасын, содан кейін осы бетті жаңарт.'
+          : 'Онлайн байланыс орнамады. Бетті жаңартып көр.');
+      }
+    });
+    peer.on('disconnected', () => {
+      if (peer.destroyed) return;
+      peer.reconnect();
+    });
+    peer.on('connection', link => {
+      if (mark === 'X' && !connection) bindConnection(link);
+      else link.on('open', () => link.close());
+    });
+    peer.on('open', id => {
+      clearTimeout(setupTimeout);
+      if (mark === 'O') {
+        if (!connection) bindConnection(peer.connect(roomId, { reliable: true }));
+        return;
+      }
+      const url = new URL(location.href);
+      url.hash = new URLSearchParams({ room: id });
+      inviteUrl.value = url.href;
+      invite.hidden = false;
+      if (!ready) showNetwork('Сілтемені досыңа жібер. Осы бетті ашық қалдыр.');
+    });
+  } catch {
+    clearTimeout(setupTimeout);
+    showNetwork('Онлайн ойын жүктелмеді. Бетті жаңартып көр.');
+  }
+}
+
+document.querySelector('#copy').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(inviteUrl.value);
+    showNetwork('Сілтеме көшірілді. Досыңа жібере бер!');
+  } catch {
+    inviteUrl.select();
+    showNetwork('Белгіленген сілтемені көшіріп, досыңа жібер.');
+  }
+});
+resetButton.addEventListener('click', () => {
+  if (player && (!ready || pending)) return;
+  if (player === 'O') {
+    pending = true;
+    connection.send({ type: 'reset', revision });
+    render();
+  } else {
+    reset();
+    if (player) publish();
+  }
+});
+hostButton.addEventListener('click', () => online('X'));
 reset();
+if (roomId) online('O');
 </script>
 </html>
