@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="kk">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>X пен O</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100svh; display: grid; place-items: center; padding: 24px; background: #141721; color: #f7f4ec; font-family: system-ui, sans-serif; }
+main { width: min(100%, 360px); }
+h1 { margin: 0; font-size: clamp(42px, 12vw, 64px); letter-spacing: -.07em; }
+header p { margin: 4px 0 24px; color: #c1c6d4; }
+#status { margin: 0 0 12px; font-weight: 700; }
+#board { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+button { font: inherit; cursor: pointer; touch-action: manipulation; }
+.cell { aspect-ratio: 1; border: 2px solid #444c62; border-radius: 14px; background: #242a3a; color: #f7f4ec; font-size: clamp(32px, 12vw, 64px); line-height: 1; font-weight: 800; }
+.cell:not([aria-disabled=true]):hover { background: #353e53; }
+.cell[data-mark=X] { color: #ffd075; }
+.cell[data-mark=O] { color: #92ead2; }
+.cell.win { border-color: currentColor; background: #31394a; }
+button:focus-visible { outline: 3px solid white; outline-offset: 3px; }
+#reset { width: 100%; padding: 13px; margin-top: 18px; border: 0; border-radius: 12px; background: #f7f4ec; color: #141721; font-weight: 750; }
+</style>
+<main>
+  <header>
+    <h1>X пен O</h1>
+    <p>Екі ойыншы · Бір құрылғы</p>
+  </header>
+  <p id="status" role="status">X кезегі</p>
+  <div id="board" role="group" aria-label="Ойын тақтасы"></div>
+  <button id="reset" type="button">Қайта бастау</button>
+</main>
+<script>
+const lines = [[0,1,2], [3,4,5], [6,7,8], [0,3,6], [1,4,7], [2,5,8], [0,4,8], [2,4,6]];
+const board = document.querySelector('#board');
+const status = document.querySelector('#status');
+const cells = Array.from({ length: 9 }, (_, index) => {
+  const cell = document.createElement('button');
+  cell.type = 'button';
+  cell.className = 'cell';
+  cell.addEventListener('click', () => play(index));
+  board.append(cell);
+  return cell;
+});
+let marks, turn, winningLine, finished;
+
+function render() {
+  cells.forEach((cell, index) => {
+    const mark = marks[index];
+    cell.textContent = mark;
+    cell.dataset.mark = mark;
+    cell.setAttribute('aria-label', (index + 1) + '-ұяшық: ' + (mark || 'бос'));
+    cell.setAttribute('aria-disabled', String(finished || Boolean(mark)));
+    cell.classList.toggle('win', winningLine?.includes(index) ?? false);
+  });
+  status.textContent = winningLine ? turn + ' жеңді!' : finished ? 'Тең ойын!' : turn + ' кезегі';
+}
+
+function play(index) {
+  if (finished || marks[index]) return;
+  marks[index] = turn;
+  winningLine = lines.find(line => line.every(position => marks[position] === turn));
+  finished = Boolean(winningLine) || marks.every(Boolean);
+  if (!finished) turn = turn === 'X' ? 'O' : 'X';
+  render();
+}
+
+function reset() {
+  marks = Array(9).fill('');
+  turn = 'X';
+  winningLine = undefined;
+  finished = false;
+  render();
+}
+
+document.querySelector('#reset').addEventListener('click', reset);
+reset();
+</script>
+</html>
