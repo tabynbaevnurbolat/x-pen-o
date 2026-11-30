@@ -38,10 +38,6 @@ button:disabled { opacity: .55; cursor: default; }
   <section id="room" aria-label="Онлайн ойын">
     <button id="host" type="button">Онлайн бөлме ашу</button>
     <p id="network" role="status" hidden></p>
-    <div id="mark-options" role="group" aria-label="Белгіңді таңда" hidden>
-      <button id="host-x" type="button">X таңдау</button>
-      <button id="host-o" type="button">O таңдау</button>
-    </div>
     <div id="invite" hidden>
       <input id="invite-url" aria-label="Шақыру сілтемесі" readonly>
       <button id="copy" type="button">Көшіру</button>
@@ -57,7 +53,6 @@ const lines = [[0,1,2], [3,4,5], [6,7,8], [0,3,6], [1,4,7], [2,5,8], [0,4,8], [2
 const roomId = new URLSearchParams(location.hash.slice(1)).get('room');
 const isHost = !roomId;
 const hostButton = document.querySelector('#host');
-const markOptions = document.querySelector('#mark-options');
 const resetButton = document.querySelector('#reset');
 const network = document.querySelector('#network');
 const invite = document.querySelector('#invite');
@@ -68,6 +63,7 @@ let player = '';
 let connection;
 let ready = false;
 let revision = 0;
+let round = 0;
 let pending = false;
 const board = document.querySelector('#board');
 const status = document.querySelector('#status');
@@ -91,7 +87,7 @@ function render() {
     cell.classList.toggle('win', winningLine?.includes(index) ?? false);
   });
   resetButton.disabled = Boolean(player) && (!ready || pending);
-  status.textContent = winningLine ? turn + ' жеңді!' : finished ? 'Тең ойын!' : player && ready ? (turn === player ? 'Сенің кезегің (' + player + ')' : 'Досыңның кезегі (' + turn + ')') : turn + ' кезегі';
+  status.textContent = player && !ready ? 'Ойын басталған жоқ' : winningLine ? turn + ' жеңді!' : finished ? 'Тең ойын!' : player && ready ? (turn === player ? 'Сенің кезегің (' + player + ')' : 'Досыңның кезегі (' + turn + ')') : turn + ' кезегі';
 }
 
 function play(index) {
@@ -127,17 +123,29 @@ function chooseCell(index) {
   }
 }
 
+function startRound() {
+  round += 1;
+  player = Math.random() < 0.5 ? 'X' : 'O';
+  showRole();
+  reset();
+  publish();
+}
+
+function showRole() {
+  mode.textContent = 'Екі ойыншы · Онлайн · Сен ' + player;
+  showNetwork('Осы ойында сен ' + player + '.');
+}
+
 function publish() {
   revision += 1;
-  connection.send({ type: 'state', marks, turn, revision, guestMark: player === 'X' ? 'O' : 'X' });
+  connection.send({ type: 'state', marks, turn, revision, round, guestMark: player === 'X' ? 'O' : 'X' });
 }
 
 function receive(message) {
   if (!message || (!ready && isHost)) return;
   if (isHost) {
-    if (message.type === 'reset') {
-      reset();
-      publish();
+    if (message.type === 'reset' && (message.round ?? round) === round) {
+      startRound();
     }
     if (message.type === 'move' && message.revision === revision && turn !== player && !finished &&
         Number.isInteger(message.index) && message.index >= 0 &&
@@ -152,15 +160,17 @@ function receive(message) {
       message.marks.length !== 9 || !message.marks.every(mark => ['', 'X', 'O'].includes(mark)) ||
       !['X', 'O'].includes(guestMark) || !['X', 'O'].includes(message.turn) || !Number.isSafeInteger(message.revision) ||
       message.revision <= revision) return;
+  const nextRound = message.round ?? 0;
+  const showAssignment = !ready || round !== nextRound || player !== guestMark;
   player = guestMark;
-  mode.textContent = 'Екі ойыншы · Онлайн · Сен ' + player;
+  round = nextRound;
   marks = message.marks;
   turn = message.turn;
   revision = message.revision;
   winningLine = lines.find(line => line.every(index => marks[index] === turn));
   finished = Boolean(winningLine) || marks.every(Boolean);
   pending = false;
-  if (!ready) showNetwork('Қосылдың! Сен ' + player + ' болып ойнайсың.');
+  if (showAssignment) showRole();
   ready = true;
   render();
 }
@@ -197,9 +207,13 @@ function bindConnection(link) {
     if (connection !== link || !isHost) return;
     clearTimeout(timeout);
     ready = true;
-    showNetwork('Досың қосылды! Сен ' + player + ' болып ойнайсың.');
-    publish();
-    render();
+    if (!round) {
+      startRound();
+    } else {
+      showRole();
+      publish();
+      render();
+    }
   });
   link.on('close', disconnected);
   link.on('error', disconnected);
@@ -217,6 +231,7 @@ function loadPeer() {
 
 async function online() {
   player = '?';
+  resetButton.textContent = 'Жаңа ойын';
   hostButton.hidden = true;
   leave.hidden = false;
   mode.textContent = 'Екі ойыншы · Онлайн';
@@ -244,7 +259,7 @@ async function online() {
       peer.reconnect();
     });
     peer.on('connection', link => {
-      if (isHost && player !== '?' && !connection) bindConnection(link);
+      if (isHost && !connection) bindConnection(link);
       else link.on('open', () => link.close());
     });
     peer.on('open', id => {
@@ -256,12 +271,8 @@ async function online() {
       const url = new URL(location.href);
       url.hash = new URLSearchParams({ room: id });
       inviteUrl.value = url.href;
-      if (player === '?') {
-        showNetwork('Бөлме ашылды. Белгіңді таңда.');
-        markOptions.hidden = false;
-      } else if (!ready) {
-        showNetwork('Сілтемені досыңа жібер. Осы бетті ашық қалдыр.');
-      }
+      invite.hidden = false;
+      if (!ready) showNetwork('Сілтемені досыңа жібер. Қосылғанда X пен O кездейсоқ бөлінеді.');
     });
   } catch {
     clearTimeout(setupTimeout);
@@ -272,7 +283,7 @@ async function online() {
 document.querySelector('#copy').addEventListener('click', async () => {
   try {
     await navigator.clipboard.writeText(inviteUrl.value);
-    showNetwork('Сілтеме көшірілді. Досыңа жібере бер!');
+    if (!ready) showNetwork('Сілтеме көшірілді. Досыңа жібере бер!');
   } catch {
     inviteUrl.select();
     showNetwork('Белгіленген сілтемені көшіріп, досыңа жібер.');
@@ -282,25 +293,16 @@ resetButton.addEventListener('click', () => {
   if (player && (!ready || pending)) return;
   if (!isHost) {
     pending = true;
-    connection.send({ type: 'reset', revision });
+    connection.send({ type: 'reset', round });
     render();
+  } else if (player) {
+    startRound();
   } else {
     reset();
-    if (player) publish();
   }
 });
 const peerLibrary = loadPeer().catch(() => null);
-function selectMark(mark) {
-  if (markOptions.hidden) return;
-  player = mark;
-  mode.textContent = 'Екі ойыншы · Онлайн · Сен ' + player;
-  markOptions.hidden = true;
-  invite.hidden = false;
-  showNetwork('Сілтемені досыңа жібер. Осы бетті ашық қалдыр.');
-}
 hostButton.addEventListener('click', online);
-document.querySelector('#host-x').addEventListener('click', () => selectMark('X'));
-document.querySelector('#host-o').addEventListener('click', () => selectMark('O'));
 reset();
 if (roomId) online();
 </script>
