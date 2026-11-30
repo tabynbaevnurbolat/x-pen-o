@@ -2,6 +2,8 @@
 <html lang="kk">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="preconnect" href="https://0.peerjs.com" crossorigin>
 <title>X пен O</title>
 <style>
 * { box-sizing: border-box; }
@@ -34,7 +36,10 @@ button:disabled { opacity: .55; cursor: default; }
     <p id="mode">Екі ойыншы · Бір құрылғы</p>
   </header>
   <section id="room" aria-label="Онлайн ойын">
-    <button id="host" type="button">Онлайн бөлме ашу</button>
+    <div id="host" role="group" aria-label="Онлайн бөлме ашу">
+      <button id="host-x" type="button">Бөлме ашу · X</button>
+      <button id="host-o" type="button">Бөлме ашу · O</button>
+    </div>
     <p id="network" role="status" hidden></p>
     <div id="invite" hidden>
       <input id="invite-url" aria-label="Шақыру сілтемесі" readonly>
@@ -49,7 +54,8 @@ button:disabled { opacity: .55; cursor: default; }
 <script>
 const lines = [[0,1,2], [3,4,5], [6,7,8], [0,3,6], [1,4,7], [2,5,8], [0,4,8], [2,4,6]];
 const roomId = new URLSearchParams(location.hash.slice(1)).get('room');
-const hostButton = document.querySelector('#host');
+const isHost = !roomId;
+const hostOptions = document.querySelector('#host');
 const resetButton = document.querySelector('#reset');
 const network = document.querySelector('#network');
 const invite = document.querySelector('#invite');
@@ -109,7 +115,7 @@ function canMove() {
 
 function chooseCell(index) {
   if (!canMove() || finished || marks[index]) return;
-  if (player === 'O') {
+  if (!isHost) {
     pending = true;
     connection.send({ type: 'move', index, revision });
     render();
@@ -121,17 +127,17 @@ function chooseCell(index) {
 
 function publish() {
   revision += 1;
-  connection.send({ type: 'state', marks, turn, revision });
+  connection.send({ type: 'state', marks, turn, revision, guestMark: player === 'X' ? 'O' : 'X' });
 }
 
 function receive(message) {
-  if (!message || !ready && player === 'X') return;
-  if (player === 'X') {
+  if (!message || (!ready && isHost)) return;
+  if (isHost) {
     if (message.type === 'reset') {
       reset();
       publish();
     }
-    if (message.type === 'move' && message.revision === revision && turn === 'O' && !finished &&
+    if (message.type === 'move' && message.revision === revision && turn !== player && !finished &&
         Number.isInteger(message.index) && message.index >= 0 &&
         message.index < marks.length && !marks[message.index]) {
       play(message.index);
@@ -139,17 +145,20 @@ function receive(message) {
     }
     return;
   }
+  const guestMark = message.guestMark ?? 'O';
   if (message.type !== 'state' || !Array.isArray(message.marks) ||
       message.marks.length !== 9 || !message.marks.every(mark => ['', 'X', 'O'].includes(mark)) ||
-      !['X', 'O'].includes(message.turn) || !Number.isSafeInteger(message.revision) ||
+      !['X', 'O'].includes(guestMark) || !['X', 'O'].includes(message.turn) || !Number.isSafeInteger(message.revision) ||
       message.revision <= revision) return;
+  player = guestMark;
+  mode.textContent = 'Екі ойыншы · Онлайн · Сен ' + player;
   marks = message.marks;
   turn = message.turn;
   revision = message.revision;
   winningLine = lines.find(line => line.every(index => marks[index] === turn));
   finished = Boolean(winningLine) || marks.every(Boolean);
   pending = false;
-  if (!ready) showNetwork('Қосылдың! Сен O болып ойнайсың.');
+  if (!ready) showNetwork('Қосылдың! Сен ' + player + ' болып ойнайсың.');
   ready = true;
   render();
 }
@@ -172,7 +181,7 @@ function bindConnection(link) {
     connection = undefined;
     ready = false;
     pending = false;
-    showNetwork(player === 'X'
+    showNetwork(isHost
       ? 'Досыңды күтіп тұрсың. Қайта қосылу үшін сол сілтемені аша алады.'
       : 'Байланыс үзілді. Бөлме ашық болса, осы бетті жаңартып көр.');
     render();
@@ -183,10 +192,10 @@ function bindConnection(link) {
     if (ready) clearTimeout(timeout);
   });
   link.on('open', () => {
-    if (connection !== link || player === 'O') return;
+    if (connection !== link || !isHost) return;
     clearTimeout(timeout);
     ready = true;
-    showNetwork('Досың қосылды! Сен X болып ойнайсың.');
+    showNetwork('Досың қосылды! Сен ' + player + ' болып ойнайсың.');
     publish();
     render();
   });
@@ -206,9 +215,9 @@ function loadPeer() {
 
 async function online(mark) {
   player = mark;
-  hostButton.hidden = true;
+  hostOptions.hidden = true;
   leave.hidden = false;
-  mode.textContent = 'Екі ойыншы · Онлайн';
+  mode.textContent = isHost ? 'Екі ойыншы · Онлайн · Сен ' + player : 'Екі ойыншы · Онлайн';
   showNetwork('Қосылып жатыр…');
   reset();
   let peer;
@@ -217,8 +226,9 @@ async function online(mark) {
     showNetwork('Қосылу тым ұзаққа созылды. Бетті жаңартып көр.');
   }, 20000);
   try {
-    const Peer = await loadPeer();
-    peer = new Peer(mark === 'X' ? 'xpo-' + crypto.randomUUID() : undefined, { secure: true });
+    const Peer = await peerLibrary;
+    if (!Peer) throw new Error('PeerJS unavailable');
+    peer = new Peer(isHost ? 'xpo-' + crypto.randomUUID() : undefined, { secure: true });
     peer.on('error', error => {
       clearTimeout(setupTimeout);
       if (!ready) {
@@ -232,12 +242,12 @@ async function online(mark) {
       peer.reconnect();
     });
     peer.on('connection', link => {
-      if (mark === 'X' && !connection) bindConnection(link);
+      if (isHost && !connection) bindConnection(link);
       else link.on('open', () => link.close());
     });
     peer.on('open', id => {
       clearTimeout(setupTimeout);
-      if (mark === 'O') {
+      if (!isHost) {
         if (!connection) bindConnection(peer.connect(roomId, { reliable: true }));
         return;
       }
@@ -264,7 +274,7 @@ document.querySelector('#copy').addEventListener('click', async () => {
 });
 resetButton.addEventListener('click', () => {
   if (player && (!ready || pending)) return;
-  if (player === 'O') {
+  if (!isHost) {
     pending = true;
     connection.send({ type: 'reset', revision });
     render();
@@ -273,8 +283,10 @@ resetButton.addEventListener('click', () => {
     if (player) publish();
   }
 });
-hostButton.addEventListener('click', () => online('X'));
+const peerLibrary = loadPeer().catch(() => null);
+document.querySelector('#host-x').addEventListener('click', () => online('X'));
+document.querySelector('#host-o').addEventListener('click', () => online('O'));
 reset();
-if (roomId) online('O');
+if (roomId) online('?');
 </script>
 </html>
