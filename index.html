@@ -36,11 +36,12 @@ button:disabled { opacity: .55; cursor: default; }
     <p id="mode">Екі ойыншы · Бір құрылғы</p>
   </header>
   <section id="room" aria-label="Онлайн ойын">
-    <div id="host" role="group" aria-label="Онлайн бөлме ашу">
-      <button id="host-x" type="button">Бөлме ашу · X</button>
-      <button id="host-o" type="button">Бөлме ашу · O</button>
-    </div>
+    <button id="host" type="button">Онлайн бөлме ашу</button>
     <p id="network" role="status" hidden></p>
+    <div id="mark-options" role="group" aria-label="Белгіңді таңда" hidden>
+      <button id="host-x" type="button">X таңдау</button>
+      <button id="host-o" type="button">O таңдау</button>
+    </div>
     <div id="invite" hidden>
       <input id="invite-url" aria-label="Шақыру сілтемесі" readonly>
       <button id="copy" type="button">Көшіру</button>
@@ -55,7 +56,8 @@ button:disabled { opacity: .55; cursor: default; }
 const lines = [[0,1,2], [3,4,5], [6,7,8], [0,3,6], [1,4,7], [2,5,8], [0,4,8], [2,4,6]];
 const roomId = new URLSearchParams(location.hash.slice(1)).get('room');
 const isHost = !roomId;
-const hostOptions = document.querySelector('#host');
+const hostButton = document.querySelector('#host');
+const markOptions = document.querySelector('#mark-options');
 const resetButton = document.querySelector('#reset');
 const network = document.querySelector('#network');
 const invite = document.querySelector('#invite');
@@ -213,11 +215,11 @@ function loadPeer() {
   });
 }
 
-async function online(mark) {
-  player = mark;
-  hostOptions.hidden = true;
+async function online() {
+  player = '?';
+  hostButton.hidden = true;
   leave.hidden = false;
-  mode.textContent = isHost ? 'Екі ойыншы · Онлайн · Сен ' + player : 'Екі ойыншы · Онлайн';
+  mode.textContent = 'Екі ойыншы · Онлайн';
   showNetwork('Қосылып жатыр…');
   reset();
   let peer;
@@ -242,7 +244,7 @@ async function online(mark) {
       peer.reconnect();
     });
     peer.on('connection', link => {
-      if (isHost && !connection) bindConnection(link);
+      if (isHost && player !== '?' && !connection) bindConnection(link);
       else link.on('open', () => link.close());
     });
     peer.on('open', id => {
@@ -254,8 +256,12 @@ async function online(mark) {
       const url = new URL(location.href);
       url.hash = new URLSearchParams({ room: id });
       inviteUrl.value = url.href;
-      invite.hidden = false;
-      if (!ready) showNetwork('Сілтемені досыңа жібер. Осы бетті ашық қалдыр.');
+      if (player === '?') {
+        showNetwork('Бөлме ашылды. Белгіңді таңда.');
+        markOptions.hidden = false;
+      } else if (!ready) {
+        showNetwork('Сілтемені досыңа жібер. Осы бетті ашық қалдыр.');
+      }
     });
   } catch {
     clearTimeout(setupTimeout);
@@ -284,9 +290,18 @@ resetButton.addEventListener('click', () => {
   }
 });
 const peerLibrary = loadPeer().catch(() => null);
-document.querySelector('#host-x').addEventListener('click', () => online('X'));
-document.querySelector('#host-o').addEventListener('click', () => online('O'));
+function selectMark(mark) {
+  if (markOptions.hidden) return;
+  player = mark;
+  mode.textContent = 'Екі ойыншы · Онлайн · Сен ' + player;
+  markOptions.hidden = true;
+  invite.hidden = false;
+  showNetwork('Сілтемені досыңа жібер. Осы бетті ашық қалдыр.');
+}
+hostButton.addEventListener('click', online);
+document.querySelector('#host-x').addEventListener('click', () => selectMark('X'));
+document.querySelector('#host-o').addEventListener('click', () => selectMark('O'));
 reset();
-if (roomId) online('?');
+if (roomId) online();
 </script>
 </html>
